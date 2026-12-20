@@ -1,0 +1,10 @@
+config.php
+.env
+.env.*
+data/
+state/
+logs/
+tmp/
+*.tar.gz
+*.zip
+*.log

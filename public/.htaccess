@@ -1,0 +1,35 @@
+# mailapi: every request goes to index.php; nothing else in this directory is served.
+
+Options -Indexes
+DirectoryIndex index.php
+
+<IfModule mod_rewrite.c>
+RewriteEngine On
+
+# Fallback that hands the Authorization header to PHP. The probe on this host showed the
+# header already arrives; this is harmless and covers a later change of PHP handler.
+RewriteCond %{HTTP:Authorization} .
+RewriteRule ^ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+# Anything that is not index.php itself, existing files included, is answered by index.php.
+RewriteRule !^index\.php(/|$) index.php [L]
+</IfModule>
+
+# Second layer: refuse direct access to files that should never be here.
+<FilesMatch "(^\.|\.(md|txt|log|json|lock|ini|bak|old|orig|swp|tmp|sh|sql|zip|gz|tar)$|~$)">
+    Require all denied
+</FilesMatch>
+
+# Without mod_rewrite only index.php may run; then use URLs like /mailapi/index.php/v1/health
+<IfModule !mod_rewrite.c>
+    <FilesMatch "^(?!index\.php$).+">
+        Require all denied
+    </FilesMatch>
+</IfModule>
+
+# Alternative to the Authorization rule above, for Apache 2.4.13+ with CGI/FPM handlers.
+# Left off: a server that does not allow it here answers every request with a 500.
+# CGIPassAuth On
+
+# Plain HTTP is refused by the application (403 https_required). Do not add a redirect to
+# HTTPS here: it would hide clients that send their token in clear text.
