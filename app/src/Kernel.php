@@ -18,6 +18,7 @@ final class Kernel
         '/v1/raw' => [['GET'], 'raw', 'raw'],
         '/v1/message/flags' => [['POST'], 'flags', null],     // scope depends on the flag
         '/v1/message/move' => [['POST'], 'move', 'move'],
+        '/v1/message/send' => [['POST'], 'send', 'send'],     // SMTP; needs the account in the allowlist as well
     ];
 
     private const LIST_PARAMS = ['account', 'folder', 'since', 'unseen', 'limit', 'before_uid', 'after_uid', 'uidvalidity', 'reveal', 'include_unsubscribe'];
@@ -26,6 +27,8 @@ final class Kernel
     private const REQUEST_SECONDS = 50;
 
     private LoginGate $gate;
+    private SendGate $sendGate;
+    private Outbound $outbound;
     private WindowStore $rates;
     private WindowStore $authFails;
     private WindowStore $checked;
@@ -46,8 +49,9 @@ final class Kernel
     /**
      * @param string $home private directory holding state/ and logs/
      * @param callable(array,string,bool,int,int):Mailbox|null $opener replaces the real IMAP connection in tests
+     * @param Outbound|null $outbound replaces the real SMTP client in tests
      */
-    public function __construct(private readonly Config $config, private readonly string $home, ?callable $opener = null)
+    public function __construct(private readonly Config $config, private readonly string $home, ?callable $opener = null, ?Outbound $outbound = null)
     {
         foreach (['/state', '/state/cache', '/state/tmp', '/logs'] as $d) {
             if (!is_dir($home . $d)) {
@@ -55,6 +59,8 @@ final class Kernel
             }
         }
         $this->gate = new LoginGate($config, $home, $opener);
+        $this->sendGate = new SendGate($config, $home);
+        $this->outbound = $outbound ?? new SmtpClient();
         $this->checked = new WindowStore($home . '/state/checked.json');
         $this->rates = new WindowStore($home . '/state/rates.json');
         $this->authFails = new WindowStore($home . '/state/authfail.json');
@@ -152,7 +158,7 @@ final class Kernel
         if ($post && $r->query !== []) {
             throw new ApiError(400, 'invalid_parameter', 'Send parameters in the JSON body, not in the URL.');
         }
-        $params = $post ? $r->json() : $r->query;
+        $params = $post ? $r->json($handler === 'send' ? 3 * $this->config->get('max_send_bytes') + Request::MAX_BODY : Request::MAX_BODY) : $r->query;
         if ($post && $handler === 'digest') {
             $this->takeDigestPasswords($client, $params);
         }
@@ -210,15 +216,21 @@ final class Kernel
     private function connect(string $account, string $folder, bool $readonly = true): Mailbox
     {
         $this->checkTime();
+        $password = $this->credential($account);
+        return $this->box = $this->gate->open($account, $password, $folder, $readonly, $this->tokenId, $this->deadline - microtime(true));
+    }
+
+    /** The mailbox password: the one sent with this request (client mode) or the stored one. Used once. */
+    private function credential(string $account): string
+    {
         if ($this->config->clientMode($account)) {
             $sent = $this->passwords[$account] ?? throw new ApiError(400, 'mailbox_password_required',
                 'This account needs its mailbox password with every request (see X-Mailbox-Password in the API documentation).');
             $password = $sent->getValue();
             unset($this->passwords[$account], $sent);
-        } else {
-            $password = $this->config->accounts[$account]['password'];
+            return $password;
         }
-        return $this->box = $this->gate->open($account, $password, $folder, $readonly, $this->tokenId, $this->deadline - microtime(true));
+        return $this->config->accounts[$account]['password'];
     }
 
     /** Called between steps that wait for the mail server. */
@@ -614,6 +626,47 @@ final class Kernel
         if ($this->config->get('read_only_mode') !== false) {
             throw new ApiError(403, 'read_only_mode', 'The server is in read-only mode.');
         }
+    }
+
+    /**
+     * Send one message from the account's own address. Order: scope (dispatch), read_only_mode, account
+     * allowlist, field validation, mailbox password, then the send gate (pause, budgets) and SMTP.
+     * Logged: token, account, recipient count, generated Message-ID and the outcome; never addresses,
+     * subject, body, password or token.
+     */
+    private function send(Client $client, array $params): array
+    {
+        $this->requireWrites();
+        $account = SendRequest::account($params);
+        $client->requireAccount($account, $this->config->accounts);
+        $this->log['account'] = $account;
+        unset($params['account']);
+        if ($this->headerPassword !== null) {
+            $this->keepPassword($account, $this->headerPassword->getValue());
+            $this->headerPassword = null;
+        }
+        $request = SendRequest::parse($params, $this->config->get('max_recipients'), $this->config->get('max_send_bytes'));
+        $from = $this->config->accounts[$account]['username'];
+        $now = time();
+        $built = MessageBuilder::build($request, $from, $now);
+        $recipients = $request->envelope();
+        $this->log['rcpts'] = count($recipients);
+        $this->log['message_id'] = $built['message_id'];
+        $password = $this->credential($account);
+        if (preg_match('/[\x00-\x1f\x7f]/', $password . $from) === 1 || $password === '') {
+            throw new ApiError(500, 'internal_error', 'Internal error.');
+        }
+        $this->checkTime();
+        $conn = $this->config->smtp($account);
+        $this->sendGate->run($account, $client->id, fn () => $this->outbound->send(
+            $conn, $from, $password, $from, $recipients, $built['message'], $this->deadline - 1.0));
+        return [
+            'ok' => true,
+            'message_id' => $built['message_id'],
+            'from' => $from,
+            'accepted' => $recipients,
+            'sent_at' => gmdate('Y-m-d\TH:i:s\Z', $now),
+        ];
     }
 
     private function flags(Client $client, array $params): array

@@ -59,6 +59,10 @@ T::test('reserved scopes cannot be configured', static function (): void {
 T::test('config: defaults, ranges, file mode and atomic update', static function (): void {
     T::same([14, 26214400], [Config::fromArray([])->get('log_days'), Config::fromArray([])->get('max_attachment_bytes')]);
     T::same([], array_intersect(Scopes::DEFAULT, [...Scopes::WRITE, Scopes::REVEAL]), 'default token is read-only');
+    T::true(!in_array('send', Scopes::DEFAULT, true), 'send is never a default');
+    T::true(in_array('send', Scopes::grantable(), true) && in_array('send', Scopes::WRITE, true), 'send can be granted');
+    T::same(['delete'], Scopes::RESERVED, 'only delete stays reserved');
+    T::true(!in_array('delete', Scopes::grantable(), true));
     foreach (Config::DEFAULTS as $k => $v) {
         Config::checkSetting($k, $v);
     }

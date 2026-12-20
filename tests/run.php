@@ -94,6 +94,8 @@ final class T
 }
 
 require __DIR__ . '/FakeMailbox.php';
+require __DIR__ . '/FakeOutbound.php';
+require __DIR__ . '/SmtpServer.php';
 foreach (glob(__DIR__ . '/*Test.php') ?: [] as $f) {    $before = [T::$pass, T::$fail];
     require $f;
     printf("%-24s %3d passed, %d failed\n", basename($f, '.php'), T::$pass - $before[0], T::$fail - $before[1]);

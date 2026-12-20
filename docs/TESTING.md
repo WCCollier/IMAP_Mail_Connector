@@ -138,6 +138,24 @@ curl "${A[@]}" "$BASE/v1/messages?account=$ACC&limit=5&include_unsubscribe=1"
 - [ ] On a redacted mailbox, a link with a personal token appears as `REDACTED-LINK(host)`; with `reveal=1` and the action `reveal_sensitive` it appears in full.
 - [ ] Without the option the answer has neither field.
 
+### 7d. Sending (only after a person agreed to a test mail)
+
+The automated tests run the SMTP client against a local TLS server on 127.0.0.1 (`tests/smtp_server.php`); it has **never talked to a real mail server**. Check once, with a mailbox you own and a recipient you control:
+
+```sh
+php bin/mailapi-admin.php config:set smtp_host mail.example.com       # the host in the mailbox's certificate
+php bin/mailapi-admin.php token:allow TOKEN-ID send
+curl "${A[@]}" -H 'Content-Type: application/json' \
+     -d "{\"account\":\"$ACC\",\"to\":\"you@example.net\",\"subject\":\"mailapi test\",\"text\":\"Hello\"}" $BASE/v1/message/send
+```
+
+- [ ] 200 with `message_id`, `from` equal to the mailbox address, `accepted`, `sent_at`; the mail arrives, and its raw source shows a From of the mailbox address, no Bcc header, and a `Message-ID` ending in the mailbox's domain.
+- [ ] With `"from":"x@y.com"` in the body: 422 `from_not_allowed`, nothing sent.
+- [ ] A token without `send`: 403 `scope_denied`. After `config:set read_only_mode true`: 403 `read_only_mode`.
+- [ ] With a wrong mailbox password (client mode): 502 `smtp_auth_failed`; the third one in an hour gives 503 `smtp_auth_suspended`. `limits:clear-failures ACCOUNT` resumes.
+- [ ] If `smtp_tls_failed` appears on a remote host, the certificate does not match `smtp_host`: use the host named in the certificate.
+- [ ] `limits:show` lists the sends of the last hour; the log line has `rcpts` and `message_id` and no addresses, subject or text.
+
 ## 8. Limits and logs
 
 ```sh

@@ -20,6 +20,7 @@ final class Rig
     public string $failUser = '';
     private string $token;
     public Kernel $kernel;
+    public FakeOutbound $out;
 
     /** @var string[] passwords handed to the mailbox opener */
     public array $used = [];
@@ -38,6 +39,7 @@ final class Rig
             'accounts' => ['one' => $acct('one', $redact), 'two' => $acct('two'), 'other' => $acct('other')],
             'tokens' => [$t['id'] => ['label' => 'bot', 'hash' => $t['hash'], 'accounts' => $accounts, 'actions' => $actions]],
         ]);
+        $this->out = new FakeOutbound();
         $this->kernel = new Kernel($config, $this->home, function (array $a, string $folder, bool $ro): FakeMailbox {
             $this->opens[] = [$a['username'], $folder, $ro];
             $this->used[] = $a['password'];
@@ -48,7 +50,7 @@ final class Rig
                 throw $this->openError;
             }
             return $this->box;
-        });
+        }, $this->out);
     }
 
     public function get(string $path, array $q = [], array $server = []): Response

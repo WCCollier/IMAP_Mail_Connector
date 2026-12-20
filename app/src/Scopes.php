@@ -6,12 +6,16 @@ namespace MailApi;
 final class Scopes
 {
     public const READ = ['list', 'read', 'attachment', 'raw'];
-    /** Never granted by default. Enable per token: php bin/mailapi-admin.php token:allow <id> seen,flag,move */
-    public const WRITE = ['seen', 'flag', 'move'];
+    /**
+     * Never granted by default. Enable per token: php bin/mailapi-admin.php token:allow <id> seen,flag,move
+     * 'send' (POST /v1/message/send) is the only action that leaves the mailbox: it sends mail from the
+     * account's own address over SMTP. It is never in DEFAULT and needs the account in the token's allowlist.
+     */
+    public const WRITE = ['seen', 'flag', 'move', 'send'];
     /** Permits reveal=1, which turns redaction off for one request. */
     public const REVEAL = 'reveal_sensitive';
-    /** Not implemented in v1; cannot be granted. See Outbound.php for the send seam. */
-    public const RESERVED = ['send', 'delete'];
+    /** Not implemented; cannot be granted. Permanent delete and EXPUNGE stay impossible through the API. */
+    public const RESERVED = ['delete'];
     /** What token:mint grants when --actions is not given. */
     public const DEFAULT = ['list', 'read'];
 

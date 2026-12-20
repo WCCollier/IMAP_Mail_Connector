@@ -26,6 +26,17 @@
 | In lists, unexplained numbers of 4 to 8 digits in subjects are redacted | A list does not know the body, which may say "your code is in the subject". Years and labelled numbers ("Invoice 482913", "Order #48291") stay | `account:redact <id> off` |
 | Answers given with `reveal=1` are never cached | They can hold live codes | - |
 | The digest starts with the mailbox checked longest ago | If time or logins run out, it is not always the same mailboxes that miss out | - |
+| `send` is a grantable scope, never a default; `delete` stays reserved | Sending leaves the mailbox, so it is opt-in per token with `token:allow <id> send`. Permanent delete and EXPUNGE stay impossible through the API | `token:allow`, `token:deny` |
+| Direct sending, no queue; approval is the calling bot's job | Decided by the owner. The API cannot know who approved what, so SECURITY.md makes the bot responsible | - |
+| The sender is always the account's `username`; `from` and unknown fields are refused | A fooled bot cannot spoof another identity or add headers | - |
+| SMTP only over implicit TLS (port 465); ports 25 and 587 refused | No plain-text or STARTTLS downgrade is possible | `smtp_port` |
+| SMTP certificate always checked except for `localhost`/`127.0.0.1`, where `smtp_tls_verify` (default false) decides | Mirrors IMAP: a certificate never matches "localhost", so loopback tolerates it, anything else needs a valid one. Setting false for a remote host has no effect | `smtp_tls_verify` |
+| AUTH: PLAIN preferred, LOGIN as fallback, only if advertised; a password rejection stops at once | Over TLS both are equal; one wrong password costs one failure | - |
+| Send counters are bumped before connecting, failed sends count; validation errors do not | A failed send may still have delivered something, and a looping bot must hit a limit. Bad requests cost nothing at the mail server and are covered by the ordinary request limit | `max_sends_per_account_hour`, `max_sends_per_token_hour` |
+| Three SMTP password rejections an hour pause sending, separately from the IMAP pause | The same password protects both, but SMTP has its own server-side lockout | `max_send_auth_failures_hour` |
+| One recipient rejected by the server: nothing is sent | Partial delivery would be hard for a bot to reason about | - |
+| HTML-only mail gets a plain part made by HtmlToText | Clients and spam filters expect a text alternative; there is no attachment support | - |
+| EHLO name is `smtp_helo_name`, or the domain of the From address | A shared host's own name is not known to PHP | `smtp_helo_name` |
 | Moves to trash, deleted and junk folders refused, and to folders inside them | Often emptied automatically, so a move would be a delete | `move_denied_folders` |
 | Moves refused if the folder has messages marked deleted, and checked again before each expunge | The imap extension would remove them too. It has no UID MOVE or UID EXPUNGE, so these two checks are all there is. A few milliseconds of risk remain between the second check and the expunge | not configurable |
 | Batch move: one at a time, one login, final check of what is gone | One big expunge at the end could take messages that another program marked meanwhile. `moved` lists only UIDs the server confirms gone; a stop part way puts the rest in `failed` | `max_uids_per_move` |
@@ -50,7 +61,15 @@ Change with `php bin/mailapi-admin.php config:set <name> <value>`; see `config:s
 |---|---|---|
 | `imap_server` | `{localhost:993/imap/ssl/novalidate-cert}` | mail server; alternative `{localhost:143/imap/notls}` |
 | `imap_open_timeout`, `imap_read_timeout` | 10, 20 | seconds; shortened when a request has less time left |
-| `read_only_mode` | false | refuse all writes |
+| `read_only_mode` | false | refuse all writes, sending included |
+| `smtp_host`, `smtp_port` | `localhost`, 465 | SMTP over implicit TLS. HostGator: `mail.fantasyvreality.com`, 465. A mailbox may override both in `config.php` |
+| `smtp_timeout` | 15 | seconds to connect and for each reply; allowed 3 to 30 |
+| `smtp_tls_verify` | false | only applies to localhost; any other host is always verified |
+| `smtp_helo_name` | empty | EHLO name; empty means the domain of the From address |
+| `max_recipients` | 10 | to + cc + bcc in one message; allowed 1 to 50 |
+| `max_send_bytes` | 262144 | `text` plus `html`; allowed 1024 to 1048576 |
+| `max_sends_per_account_hour`, `max_sends_per_token_hour` | 20, 20 | sends per hour; allowed 1 to 100 |
+| `max_send_auth_failures_hour` | 3 | SMTP password rejections before sending pauses |
 | `move_denied_folders` | trash, deleted, junk, spam and similar names in seven languages | compared with every level of the folder name, for all mailboxes |
 | `max_logins_per_account_hour` | 12 | per mailbox; `account:limit` overrides it for one |
 | `max_logins_per_token_hour` | 16 | per token; `token:limit` overrides it for one |

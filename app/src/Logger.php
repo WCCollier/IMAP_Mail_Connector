@@ -17,7 +17,7 @@ namespace MailApi;
 final class Logger
 {
     /** Allowlist: any other field is dropped. */
-    private const FIELDS = ['request_id', 'token', 'account', 'endpoint', 'status', 'ms', 'logins', 'reveal', 'batch', 'error', 'where'];     // batch: number of UIDs in a batch move
+    private const FIELDS = ['request_id', 'token', 'account', 'endpoint', 'status', 'ms', 'logins', 'reveal', 'batch', 'error', 'where', 'rcpts', 'message_id'];     // batch: number of UIDs in a batch move; rcpts, message_id: sends
     private const MAX_REFUSED = 262144;
 
     public function __construct(

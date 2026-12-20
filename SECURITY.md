@@ -10,7 +10,7 @@ Anyone can send mail to these mailboxes, and an AI agent reads it. The main dang
 | Text cleaning | Removes common forms of hidden text: hidden elements, tiny or nearly invisible text, text moved off the page, scripts, comments, invisible characters | Visible instructions stay. mailapi is not a browser, and CSS has more ways to hide text than it knows |
 | Warning fields | Style rules that may hide text but cannot be evaluated set `unresolved_hiding_css`. Also `hidden_segments_removed`, `plain_html_mismatch`, `ambiguous_structure`, `html_too_complex`, and `host_mismatch` and `warnings` on links | Normal newsletters also trigger some of them. No warning does not mean that a message is safe |
 | One token per bot | A fooled bot reaches only its own mailboxes | Everything in those mailboxes is reachable |
-| No send, no delete | The API cannot send mail out or destroy it | Other tools of the bot may be able to send |
+| No delete; send only with its own scope | The API cannot destroy mail. It sends only for a token that was given `send` with the admin tool, only from the account's own address, within hourly limits | A bot with `send` can still send what a fooled model tells it to, up to the limits. Other tools of the bot may be able to send too |
 | Redaction, on by default | Hides one-time codes and reset links, so mail access does not become access to other accounts | Pattern matching: it misses some and hides some harmless text (see below) |
 
 ### How redaction decides
@@ -30,7 +30,8 @@ It misses codes in images, in other languages, and in unusual wording. Where a m
 4. Give the mail-reading agent as few other tools as possible. Reading private data, reading untrusted text and being able to send data out are dangerous together.
 5. Treat `claimed_type` and `filename` as claims. Do not run or unpack attachments on a machine that matters.
 6. The sender's name and address can be forged. `authentication_results` can also be written by the sender.
-7. Grant `reveal_sensitive`, `raw` and `move` only to a bot that needs them.
+7. Grant `reveal_sensitive`, `raw`, `move` and `send` only to a bot that needs them.
+8. Get a person's approval before calling `POST /v1/message/send`, every time. The API does not ask.
 
 ## Secrets
 
@@ -72,9 +73,18 @@ The file goes from the mail server to a temporary file, is decoded into a second
 - There is still no delete, no expunge, no way to set the deleted flag, no folder creation, and no API call that changes scopes. The scope `move` is granted only by `token:allow` in the admin tool. For a clean-up, a person creates a holding folder such as `INBOX.CleanupReview` once and empties it in webmail. A fooled bot with `move` can therefore hide up to `max_uids_per_move` messages per request in that folder, or in any other existing folder that is not a trash or junk folder, but cannot destroy them. Do not give `move` to a bot that reads mail it should not act on.
 - `include_unsubscribe=1` reads `List-Unsubscribe` headers, which are written by the sender: they can hold a link with a personal token or an address that confirms the mailbox is read. They are returned as untrusted text, cleaned, limited to 1000 characters, restricted to http, https and mailto targets, and redacted like other headers on a redacted mailbox. A bot must not open them without Clay (rule 3 above). Following a one-click unsubscribe confirms the address to a sender, which is the reason to be careful with spam.
 
-## Adding "send" later
+## Sending (`POST /v1/message/send`)
 
-`app/src/Outbound.php` describes the intended design: a separate scope (today `send` cannot be granted), its own switch, and a queue from which a person releases each mail outside the API. An agent that can both read untrusted mail and send without approval can be used to leak the mailbox.
+The owner decided on direct, scoped sending instead of a queue (see `app/src/Outbound.php`). The gates, in order:
+
+1. **Scope:** the token needs `send`. It is never in the default scopes and only `token:allow <id> send` in the admin tool grants it; no API call can.
+2. **Account allowlist:** the account must be one of the token's accounts.
+3. **`read_only_mode`:** refuses every send, like every write.
+4. **Fixed identity:** the sender is the account's own `username`. A client-supplied `from` is refused, and so is every unknown field (`sender`, `headers`, ...). Header injection is closed by refusing CR, LF, NUL and other control characters in every header field, and by accepting only plain ASCII addresses without display names. Bcc is never written into the message.
+5. **Limits:** at most `max_recipients` (10) per message, `max_send_bytes` (256 KB), and per hour `max_sends_per_account_hour` and `max_sends_per_token_hour` (20 each), counted before connecting and counting failures too. Three SMTP password rejections in an hour (`max_send_auth_failures_hour`) pause sending for that mailbox (`limits:clear-failures` resumes it). Counters are in `state/sends.json` and `state/sendauth.json`.
+6. **Transport:** SMTP over implicit TLS only; the certificate is always verified except on `localhost`/`127.0.0.1` where `smtp_tls_verify` (default off) applies. Credentials are never sent unencrypted, and nothing the server says (banners, reply text) is copied into error messages.
+
+**Human approval is not enforced by the API.** There is no queue. The calling bot must get a person's approval before each call, and that rule lives in the bot, not here. A fooled bot that holds `send` can send up to 20 messages an hour to at most 10 recipients each, from that mailbox, with any content. An agent that can both read untrusted mail and send without approval can be used to leak the mailbox: do not give `send` to the bot that reads mail it should not act on, or give it a mailbox that holds nothing private. The audit log (`logs/api-*.log`) records time, token id, account, recipient count, the generated Message-ID and the outcome of each attempt, and never passwords, tokens, subjects, bodies or addresses. A send that times out after the message was handed over may or may not have been delivered; the API cannot tell.
 
 ## Known limits
 

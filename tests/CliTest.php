@@ -61,7 +61,15 @@ T::test('tokens: read-only default, one bot per mailbox, writes in one command, 
     T::same(['list', 'read', 'seen', 'flag', 'move'], $client($token)->actions);
     $ok('token:deny', $id, 'move');
     T::same(['list', 'read', 'seen', 'flag'], $client($token)->actions);
-    $no('do not exist', 'token:allow', $id, 'send');
+    $no('delete does not exist', 'token:allow', $id, 'delete');
+    $no('delete does not exist', 'token:allow', $id, 'send,delete');
+    $no('delete does not exist', 'token:mint', 'Del bot', '--accounts=media', '--actions=list,delete', '--allow-shared');
+    $no('--actions must be a list of', 'token:allow', $id, 'sendmail');
+    T::same(['list', 'read', 'seen', 'flag'], $config()->tokens[$id]['actions'], 'nothing changed by the refused calls');
+    $ok('token:allow', $id, 'send');
+    T::same(['list', 'read', 'seen', 'flag', 'send'], $client($token)->actions);
+    $ok('token:deny', $id, 'send');
+    T::same(['list', 'read', 'seen', 'flag'], $client($token)->actions);
     $new = trim($ok('token:rotate', $id));
     T::same([$id, ['list', 'read', 'seen', 'flag']], [$client($new)->id, $client($new)->actions]);
     T::error(401, 'unauthorized', static fn () => $client($token));
@@ -72,6 +80,51 @@ T::test('tokens: read-only default, one bot per mailbox, writes in one command, 
     T::same([], $client($new)->accounts);
     $ok('token:revoke', $id);
     T::error(401, 'unauthorized', static fn () => $client($new));
+});
+
+T::test('send scope: mint with --actions, set, never in the default, help text', static function () use ($ok, $no, $config, $cli): void {
+    $t = trim($ok('token:mint', 'Sender', '--accounts=media', '--actions=list,read,send', '--allow-shared'));
+    $id = substr($t, 5, 12);
+    T::same(['list', 'read', 'send'], $config()->tokens[$id]['actions']);
+    $ok('token:set', $id, '--actions=list');
+    T::same(['list'], $config()->tokens[$id]['actions']);
+    $ok('token:set', $id, '--actions=send,seen');
+    T::same(['send', 'seen'], $config()->tokens[$id]['actions']);
+    $no('delete does not exist', 'token:set', $id, '--actions=send,delete');
+    $plain = substr(trim($ok('token:mint', 'Plain', '--accounts=media', '--allow-shared')), 5, 12);
+    T::same(['list', 'read'], $config()->tokens[$plain]['actions']);
+    $help = $ok('help');
+    T::has('seen,flag,move,send', $help);
+    T::lacks('send and delete do not exist', $help);
+    T::has('delete action does not exist', $help);
+    $ok('token:revoke', $id);
+    $ok('token:revoke', $plain);
+});
+
+T::test('send settings: defaults, ranges, TLS-only port, hosts', static function () use ($ok, $no, $config): void {
+    $c = $config();
+    T::same(['localhost', 465, 15, false, '', 10, 262144, 20, 20, 3],
+        array_map($c->get(...), ['smtp_host', 'smtp_port', 'smtp_timeout', 'smtp_tls_verify', 'smtp_helo_name', 'max_recipients', 'max_send_bytes',
+            'max_sends_per_account_hour', 'max_sends_per_token_hour', 'max_send_auth_failures_hour']));
+    $ok('config:set', 'max_recipients', '50');
+    $no('1 to 50', 'config:set', 'max_recipients', '51');
+    $no('1 to 100', 'config:set', 'max_sends_per_account_hour', '101');
+    $no('1 to 100', 'config:set', 'max_sends_per_token_hour', '0');
+    $no('value not allowed', 'config:set', 'smtp_port', '587');
+    $no('value not allowed', 'config:set', 'smtp_port', '25');
+    $no('value not allowed', 'config:set', 'smtp_host', 'bad host;rm');
+    $no('value not allowed', 'config:set', 'smtp_host', 'a@b.com');
+    $ok('config:set', 'smtp_host', 'mail.example.org');
+    $ok('config:set', 'smtp_tls_verify', 'true');
+    $ok('config:set', 'smtp_helo_name', 'web.example.org');
+    T::same(['mail.example.org', true, 'web.example.org', 465], [$config()->get('smtp_host'), $config()->get('smtp_tls_verify'), $config()->get('smtp_helo_name'), $config()->smtp('media')['port']]);
+    T::same(true, $config()->smtp('media')['verify']);
+    foreach (['max_recipients', 'smtp_host', 'smtp_tls_verify', 'smtp_helo_name'] as $k) {
+        $ok('config:unset', $k);
+    }
+    T::has('smtp_host', $ok('config:show'));
+    T::has('Sends in the last hour', $ok('limits:show'));
+    $ok('limits:clear-failures', 'media');
 });
 
 T::test('L4: init and check cover the private directory itself', static function () use ($ok, $cli, $home): void {

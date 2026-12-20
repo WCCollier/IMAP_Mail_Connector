@@ -44,6 +44,17 @@ final class Config
         'trusted_proxies' => [],
         'log_days' => 14,
         'log_max_bytes' => 3145728,
+        // Sending (POST /v1/message/send). SMTP is always implicit TLS (ssl://, normally port 465).
+        'smtp_host' => 'localhost',     // like imap_server: the real value for HostGator is the mail host, e.g. mail.example.com
+        'smtp_port' => 465,
+        'smtp_timeout' => 15,           // seconds for connecting, and for each reply
+        'smtp_tls_verify' => false,     // only honoured for localhost/127.0.0.1; any other host is always verified
+        'smtp_helo_name' => '',         // EHLO name; empty means the domain of the From address
+        'max_recipients' => 10,         // to + cc + bcc in one message
+        'max_send_bytes' => 262144,     // text + html (each as sent), and the finished message
+        'max_sends_per_account_hour' => 20,
+        'max_sends_per_token_hour' => 20,
+        'max_send_auth_failures_hour' => 3,     // SMTP password rejections per mailbox before sending pauses
     ];
 
     /** Integer settings: [min, max]. 29 keeps both login counters under HostGator's 30. */
@@ -74,7 +85,18 @@ final class Config
         'max_raw_bytes' => [1024, 20971520],
         'log_days' => [1, 365],
         'log_max_bytes' => [10240, 104857600],
+        'smtp_port' => [1, 65535],
+        'smtp_timeout' => [3, 30],
+        'max_recipients' => [1, 50],
+        'max_send_bytes' => [1024, 1048576],
+        'max_sends_per_account_hour' => [1, 100],
+        'max_sends_per_token_hour' => [1, 100],
+        'max_send_auth_failures_hour' => [1, 10],
     ];
+
+    /** Plain-text and STARTTLS ports: SMTP here is implicit TLS only, so these can never work. */
+    public const SMTP_REFUSED_PORTS = [25, 587];
+    public const HOST_RE = '/^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/D';
 
     public const SERVER_RE = '~^\{[A-Za-z0-9.-]+:\d{1,5}(/[a-z0-9-]+)+\}$~D';
     public const ACCOUNT_RE = '/^[a-z0-9](?:[a-z0-9_-]|\.(?!\.)){0,62}$/D';
@@ -127,7 +149,9 @@ final class Config
                 || ($mode === 'client' && isset($a['password']))        // a forgotten copy must not linger
                 || !is_bool($a['redact'] ?? true)
                 || !is_int($max) || $max < 1 || $max > self::RANGES['max_logins_per_account_hour'][1]
-                || (isset($a['server']) && !self::validServer($a['server']))) {
+                || (isset($a['server']) && !self::validServer($a['server']))
+                || (isset($a['smtp_host']) && !self::validHost($a['smtp_host']))
+                || (isset($a['smtp_port']) && !self::validSmtpPort($a['smtp_port']))) {
                 throw new \RuntimeException('invalid account entry in config');
             }
         }
@@ -155,14 +179,32 @@ final class Config
         return preg_match('~/(ssl|tls)[/}]~', $v) === 1 && preg_match('~/(novalidate-cert|notls)[/}]~', $v) !== 1;
     }
 
+    public static function validHost(mixed $v): bool
+    {
+        return is_string($v) && preg_match(self::HOST_RE, $v) === 1;
+    }
+
+    private static function validSmtpPort(mixed $v): bool
+    {
+        return is_int($v) && $v >= self::RANGES['smtp_port'][0] && $v <= self::RANGES['smtp_port'][1] && !in_array($v, self::SMTP_REFUSED_PORTS, true);
+    }
+
+    public static function isLoopback(string $host): bool
+    {
+        return in_array(strtolower($host), ['localhost', '127.0.0.1'], true);
+    }
+
     public static function checkSetting(string $key, mixed $v): void
     {
         if (!array_key_exists($key, self::DEFAULTS)) {
             throw new \InvalidArgumentException('unknown setting name');
         }
         $ok = match (true) {
+            $key === 'smtp_port' => self::validSmtpPort($v),
             isset(self::RANGES[$key]) => is_int($v) && $v >= self::RANGES[$key][0] && $v <= self::RANGES[$key][1],
-            $key === 'read_only_mode' => is_bool($v),
+            $key === 'read_only_mode', $key === 'smtp_tls_verify' => is_bool($v),
+            $key === 'smtp_host' => self::validHost($v),
+            $key === 'smtp_helo_name' => $v === '' || self::validHost($v),
             $key === 'imap_server' => self::validServer($v),
             $key === 'body_preference' => in_array($v, ['html', 'plain'], true),
             default => is_array($v) && array_filter($v, static fn ($x) => !is_string($x)) === [],
@@ -197,6 +239,24 @@ final class Config
     public function maxTokenLogins(string $token): int
     {
         return $this->tokens[$token]['max_logins_hour'] ?? $this->settings['max_logins_per_token_hour'];
+    }
+
+    /**
+     * Connection settings for sending as this account. TLS is always on. The certificate is always
+     * checked, except for localhost/127.0.0.1 where smtp_tls_verify (default false, like the IMAP
+     * default novalidate-cert) decides: a certificate cannot match "localhost".
+     * @return array{host:string,port:int,timeout:int,verify:bool,helo:string}
+     */
+    public function smtp(string $account): array
+    {
+        $host = $this->accounts[$account]['smtp_host'] ?? $this->settings['smtp_host'];
+        return [
+            'host' => $host,
+            'port' => $this->accounts[$account]['smtp_port'] ?? $this->settings['smtp_port'],
+            'timeout' => $this->settings['smtp_timeout'],
+            'verify' => !self::isLoopback($host) || $this->settings['smtp_tls_verify'],
+            'helo' => $this->settings['smtp_helo_name'],
+        ];
     }
 
     /**

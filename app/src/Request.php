@@ -6,6 +6,9 @@ namespace MailApi;
 final class Request
 {
     public const MAX_BODY = 16384;
+    /** Largest body read for POST /v1/message/send: max_send_bytes (at most 1 MiB) as JSON, which can double or triple it. */
+    public const MAX_SEND_BODY = 3 * 1048576 + 16384;
+    public const SEND_PATH = '/v1/message/send';
     private const PASSWORD_KEY = '/^(REDIRECT_)*HTTP_X_MAILBOX_PASSWORD/';
 
     /** @var array<string,mixed> server variables without the mailbox password */
@@ -44,7 +47,8 @@ final class Request
         }
         $body = '';
         if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
-            $body = (string) file_get_contents('php://input', false, null, 0, self::MAX_BODY + 1);
+            $max = '/' . trim($path, '/') === self::SEND_PATH ? self::MAX_SEND_BODY : self::MAX_BODY;
+            $body = (string) file_get_contents('php://input', false, null, 0, $max + 1);
         }
         $request = new self((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'), '/' . trim($path, '/'), $_GET, $body, $_SERVER);
         self::scrubGlobals();
@@ -101,9 +105,9 @@ final class Request
     }
 
     /** @return array<array-key,mixed> */
-    public function json(): array
+    public function json(int $max = self::MAX_BODY): array
     {
-        if (strlen($this->body) > self::MAX_BODY) {
+        if (strlen($this->body) > $max) {
             throw new ApiError(413, 'too_large', 'Request body is too large.');
         }
         if (preg_match('~^application/json\s*(;|$)~i', (string) ($this->server['CONTENT_TYPE'] ?? '')) !== 1) {

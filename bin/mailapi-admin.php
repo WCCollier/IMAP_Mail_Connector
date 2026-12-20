@@ -37,8 +37,8 @@ Usage: php bin/mailapi-admin.php <command> [arguments]
 
   token:list
   token:mint <label> --accounts=a,b [--actions=list,read] [--expires=YYYY-MM-DD]
-  token:allow <token-id> seen,flag,move  add actions (this is how writes are enabled)
-  token:deny <token-id> seen,flag,move   remove actions
+  token:allow <token-id> seen,flag,move,send   add actions (this is how writes and sending are enabled)
+  token:deny <token-id> seen,flag,move,send    remove actions
   token:set <token-id> [--accounts=a,b] [--actions=list,read]     replace the allowlists
   token:limit <token-id> <1-29>|default  logins per hour for this token
   token:rotate <token-id>             new secret, same id and rights; the old one stops now
@@ -50,12 +50,13 @@ Usage: php bin/mailapi-admin.php <command> [arguments]
   config:unset <name>                    go back to the default
 
   limits:show
-  limits:clear-failures <account>        resume logins after a password problem
+  limits:clear-failures <account>        resume logins and sending after a password problem
   limits:reset                           set every counter to zero (repairs a damaged counter file)
   cache:purge                            delete all cached mail data
   cache:sweep                            delete expired cached mail data; prints nothing, for cron
 
-Actions: list, read, attachment, raw; writes: seen, flag, move; special: reveal_sensitive.
+Actions: list, read, attachment, raw; writes: seen, flag, move; send (SMTP, from the account's own address); special: reveal_sensitive.
+A delete action does not exist and cannot be granted.
 Options: --home=<private dir> when it is not the directory above bin/.
 
 TXT;
@@ -131,7 +132,7 @@ function checkedActions(string $v): array
 {
     $actions = csv($v);
     if (array_intersect($actions, Scopes::RESERVED) !== []) {
-        fail('send and delete do not exist in this version');
+        fail('delete does not exist in this version');
     }
     if ($actions === [] || array_diff($actions, Scopes::grantable()) !== []) {
         fail('--actions must be a list of: ' . implode(', ', Scopes::grantable()));
@@ -184,6 +185,7 @@ $arg = $args[1] ?? null;
 $home = rtrim(isset($opts['home']) && $opts['home'] !== '' ? $opts['home'] : dirname(__DIR__), '/');
 $file = $home . '/config.php';
 $gate = static fn (): LoginGate => new LoginGate(Config::load($file), $home);
+$sends = static fn (): SendGate => new SendGate(Config::load($file), $home);
 $need = static fn (string $what): string => $arg ?? fail("$what is required");
 $data = static function () use ($file): array {
     Config::load($file);            // checks mode and contents
@@ -507,15 +509,25 @@ try {
             foreach (array_keys($c->accounts) as $id) {
                 out(sprintf('%-28s %d of %d, %d failed', $id, $gate()->count("acct:$id"), $c->maxLogins((string) $id), $gate()->count("fail:$id")));
             }
+            out('');
+            out('Sends in the last hour (POST /v1/message/send):');
+            foreach ($c->tokens as $id => $t) {
+                if (in_array('send', $t['actions'], true)) {
+                    out(sprintf('%-28s %d of %d', 'token ' . $id, $sends()->count("token:$id"), $c->get('max_sends_per_token_hour')));
+                }
+            }
+            foreach (array_keys($c->accounts) as $id) {
+                out(sprintf('%-28s %d of %d, %d SMTP login failures', $id, $sends()->count("acct:$id"), $c->get('max_sends_per_account_hour'), $sends()->failures((string) $id)));
+            }
             break;
 
         case 'limits:reset':
-            foreach (['logins', 'rates', 'authfail', 'checked'] as $name) {
+            foreach (['logins', 'rates', 'authfail', 'checked', 'sends', 'sendauth'] as $name) {
                 if (is_file("$home/state/$name.json") && !unlink("$home/state/$name.json")) {
                     fail("cannot delete state/$name.json");
                 }
             }
-            out('All counters are back to zero. Logins made in the last hour are forgotten, so go easy on the mail server.');
+            out('All counters are back to zero. Logins and sends made in the last hour are forgotten, so go easy on the mail server.');
             break;
 
         case 'token:limit':
@@ -544,7 +556,8 @@ try {
         case 'limits:clear-failures':
             $id = $needAccount();
             $gate()->clearFailures($id);
-            out("Cleared failed logins for $id.");
+            $sends()->clearFailures($id);
+            out("Cleared failed logins and failed SMTP logins for $id.");
             break;
 
         case 'cache:purge':

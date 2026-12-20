@@ -58,17 +58,18 @@ Errors:
 | Status | Codes |
 |---|---|
 | 400 | `invalid_parameter`, `invalid_json`, `mailbox_password_required`, `password_not_accepted` |
+| 422 | `validation_failed`, `from_not_allowed`, `unknown_field`, `too_many_recipients` (send only); `smtp_recipient_rejected`, `smtp_sender_rejected`, `smtp_message_too_large` (the mail server said no) |
 | 401 | `unauthorized` |
 | 403 | `https_required`, `scope_denied`, `account_denied`, `blocked_by_redaction`, `read_only_mode`, `destination_denied` |
 | 404 | `not_found`, `folder_not_found`, `message_not_found`, `part_not_found` |
 | 405, 413, 415 | `method_not_allowed`, `too_large`, `unsupported_media_type` |
 | 409 | `uidvalidity_changed`, `folder_has_deleted_messages`, `move_incomplete` |
-| 429 | `rate_limited`, `login_budget_exhausted` |
+| 429 | `rate_limited`, `login_budget_exhausted`, `send_budget_exhausted` |
 | 500 | `internal_error` |
-| 502 | `mailbox_auth_failed`, `mailbox_unavailable`, `mailbox_error` |
-| 503 | `mailbox_auth_suspended`, `imap_unavailable`, `time_budget` (ask for less at once) |
+| 502 | `mailbox_auth_failed`, `mailbox_unavailable`, `mailbox_error`; sending: `smtp_connect_failed`, `smtp_tls_failed`, `smtp_auth_failed`, `smtp_auth_unsupported`, `smtp_protocol_error`, `smtp_timeout`, `smtp_temporary_failure`, `smtp_data_rejected` |
+| 503 | `mailbox_auth_suspended`, `smtp_auth_suspended`, `imap_unavailable`, `time_budget` (ask for less at once) |
 
-On 429 and `mailbox_auth_suspended`, wait `retry_after` seconds. **Do not retry after `mailbox_auth_failed`**: the third rejected password within an hour pauses the mailbox.
+On 429 and `mailbox_auth_suspended` / `smtp_auth_suspended`, wait `retry_after` seconds. **Do not retry after `mailbox_auth_failed` or `smtp_auth_failed`**: the third rejected password within an hour pauses the mailbox (logins and sending are paused separately).
 
 ## Common parameters
 
@@ -245,4 +246,82 @@ Send again only the UIDs in `failed` with `not_attempted_...` reasons; for the o
 
 For a clean-up, move to a folder such as `INBOX.CleanupReview` and let a person empty it in webmail. **The API never creates folders.** Create `INBOX.CleanupReview` once in webmail or cPanel (Folders). Until it exists, a move to it is 404 `folder_not_found` and nothing happens. The name is not on `move_denied_folders`, so it works with the default settings; do not add it there. A name that contains a trash, junk or spam word at any level is still refused.
 
-There is no delete, expunge, folder-create or send endpoint, and no way to set the deleted flag.
+There is no delete, expunge or folder-create endpoint, and no way to set the deleted flag.
+
+### POST /v1/message/send (`send`)
+
+Sends one message by SMTP **from the account's own address**. The token needs the `send` scope and the account in its allowlist; `read_only_mode` refuses it (403 `read_only_mode`). Grant the scope with `php bin/mailapi-admin.php token:allow <token-id> send` (it is never granted by default).
+
+Mailbox password: like every other endpoint. A `client` account needs the header `X-Mailbox-Password`; a `stored` account must not send one. The SMTP login is the account's `username` with that password.
+
+```http
+POST /v1/message/send
+Authorization: Bearer mapi_...
+X-Mailbox-Password: ...            (client-mode accounts only)
+Content-Type: application/json
+
+{
+  "account": "publicist",
+  "to": ["editor@example.net"],
+  "cc": ["colleague@example.net"],
+  "bcc": ["archive@example.net"],
+  "reply_to": "press@example.net",
+  "from_name": "Fantasy vs Reality Press",
+  "in_reply_to": "<abc123@example.net>",
+  "references": ["<abc123@example.net>"],
+  "subject": "Review copy available",
+  "text": "Hello,\n\nA review copy is available on request.\n",
+  "html": "<p>Hello,</p><p>A review copy is available.</p>"
+}
+```
+
+| Field | Rules |
+|---|---|
+| `account` | required; must be in the token's allowlist |
+| `to` | required; one address or a non-empty array |
+| `cc`, `bcc` | optional; one address or an array. `bcc` is never written into the headers |
+| `reply_to` | optional; one address or an array (at most 5) |
+| `from_name` | optional display name, at most 100 characters; non-ASCII becomes an RFC 2047 encoded-word, specials are quoted |
+| `in_reply_to` | optional; one Message-ID in angle brackets |
+| `references` | optional; Message-IDs in angle brackets, as an array or a space-separated string (at most 20) |
+| `subject` | required, non-empty, at most 250 characters |
+| `text`, `html` | at least one. Both: `multipart/alternative`. Text only: `text/plain`. HTML only: `multipart/alternative` with a plain-text part generated from the HTML |
+| `from` | **refused** (422 `from_not_allowed`), even when it is the right address: the sender is always the account's `username` |
+
+Any other field is refused (422 `unknown_field`). There are no attachments.
+
+Validation is strict, and error messages name the field, never its value: addresses are plain ASCII `local@domain` (no display names such as `Name <a@b.com>`, no quoting, no IDN); CR, LF, NUL and other control characters are refused in every header field (subject, names, addresses, ids); text must be valid UTF-8 and may contain no control characters except tab and line breaks. The limits are `max_recipients` (default 10, over to, cc and bcc together; 422 `too_many_recipients`) and `max_send_bytes` (default 256 KB for `text` plus `html`, counted in bytes; 413 `too_large`). The request body may be up to three times that, because JSON escapes characters.
+
+Answer (200):
+
+```json
+{
+  "ok": true,
+  "message_id": "<4f9c0b7e2d1a4c3e8b5a6d7f90123456@fantasyvreality.com>",
+  "from": "publicist@fantasyvreality.com",
+  "accepted": ["editor@example.net", "colleague@example.net", "archive@example.net"],
+  "sent_at": "2026-12-20T14:03:09Z",
+  "request_id": "..."
+}
+```
+
+`accepted` lists every recipient the mail server accepted (the envelope, duplicates removed, bcc included). The server accepts a message for all recipients or none: if it rejects one, nothing is sent. 200 means the mail server **accepted** the message for delivery, not that it arrived. The headers written are Date, From, To, Cc, Reply-To, Subject, Message-ID (generated, with the domain of the From address), In-Reply-To, References and MIME-Version.
+
+Errors specific to sending:
+
+| Status | Code | Meaning |
+|---|---|---|
+| 403 | `scope_denied`, `account_denied`, `read_only_mode` | no `send` scope; account not allowed; emergency switch is on |
+| 413 | `too_large` | body over `max_send_bytes` |
+| 422 | `validation_failed`, `from_not_allowed`, `unknown_field`, `too_many_recipients` | the request is wrong; fix it, do not retry unchanged |
+| 422 | `smtp_recipient_rejected`, `smtp_sender_rejected`, `smtp_message_too_large` | the mail server answered 5xx. Nothing was sent |
+| 429 | `send_budget_exhausted` | hourly limit per mailbox or per token (`max_sends_per_account_hour`, `max_sends_per_token_hour`, 20 each). Wait `retry_after` |
+| 502 | `smtp_connect_failed`, `smtp_tls_failed`, `smtp_timeout`, `smtp_protocol_error` | connection, certificate or protocol trouble |
+| 502 | `smtp_auth_failed` | the mail server rejected the mailbox password. **Do not retry.** Three in an hour (`max_send_auth_failures_hour`) pause sending |
+| 502 | `smtp_auth_unsupported` | the server offers neither PLAIN nor LOGIN |
+| 502 | `smtp_temporary_failure`, `smtp_data_rejected` | the server deferred or refused the message (for example its own sending limit or spam policy) |
+| 503 | `smtp_auth_suspended` | sending from this mailbox is paused; wait `retry_after` or have a person run `limits:clear-failures <account>` |
+
+**Every attempt that reaches the mail server counts against the hourly send limits, including failed ones.** The count is made before connecting, because a failed send may still have delivered something and a looping bot should hit a wall. Requests refused earlier (no scope, wrong account, read-only mode, validation errors, missing password) are not counted. After a 502, do not retry in a loop: a timeout while the message was being handed over can mean it was sent, so have a person check the Sent mail or the recipient before sending again.
+
+**Approval:** the API does not queue or ask for approval. The bot that calls it must obtain a person's approval first. See SECURITY.md.
